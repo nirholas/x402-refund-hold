@@ -1,44 +1,43 @@
 # x402-refund-hold
 
-**The refundable-hold pattern for x402, as drop-in Express middleware.** Charge a hold, auto-refund on failure, ledger included — and every outcome comes back as a signed record in the 200 body.
+x402-refund-hold is an Express middleware library for x402 merchants that charges a refundable USDC hold on Base or Solana, refunds it automatically when the paid call fails, and returns every outcome (confirmation or refund) as an HMAC-signed record in the 200 body.
 
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](./LICENSE)
-[![x402](https://img.shields.io/badge/x402-payments-0052ff.svg)](https://x402.org)
-[![rails: Base + Solana](https://img.shields.io/badge/rails-Base%20%2B%20Solana-14f195.svg)](#pay-on-either-rail)
+[![npm](https://img.shields.io/npm/v/x402-refund-hold.svg)](https://www.npmjs.com/package/x402-refund-hold)
 
 ```bash
 npm install x402-refund-hold
 ```
 
+Requires Node `^22.20.0 || >=24.5.0` and Express 4. The repo also ships a small demo server (a fake restaurant booking at `POST /demo/book`, $0.01) so you can watch the flow end to end.
+
 ## The problem
 
-x402's `exact` scheme is **pay-then-serve**. By the time your handler runs, the USDC has already moved. So what happens when the thing you just sold doesn't materialise — no availability, upstream 500, the browser flow timed out?
+x402's `exact` scheme is **pay-then-serve**. By the time your handler runs, the USDC has already moved. So what happens when the thing you just sold does not materialise: no availability, an upstream 500, a flow that timed out?
 
-Returning `409 Sorry` is not an answer. You took the money. And the caller is an autonomous agent: it needs *proof* of the refund, in the response, right now — not an email to a human three days later.
+Returning `409 Sorry` is not an answer. You took the money, and the caller is an autonomous agent that needs proof of the refund in the response, not an email three days later.
 
-`refundHold()` makes that the default. One line of middleware, and every paid request resolves to exactly one signed artifact: a captured hold with your confirmation attached, or a refund record the customer can verify and act on.
+`refundHold()` makes that the default. One middleware, and every paid request resolves to exactly one signed artifact: a captured hold with your confirmation attached, or a refund record the customer can verify.
 
-## Why x402 for this
-
-Refunds are the part of per-request payment everyone skips. With API keys and monthly invoices you can absorb a failed call quietly and reconcile later; with x402 the money is already on-chain and the customer is a program that will keep score. Per-request payment only works if per-request *un*-payment works too — that's this package.
-
-## Quickstart
+## Quickstart (demo server)
 
 ```bash
 git clone https://github.com/nirholas/x402-refund-hold && cd x402-refund-hold
 npm install
-cp .env.example .env      # already filled in with working defaults
+cp .env.example .env
 npm run dev
 ```
 
 ```bash
-# 1. Unpaid → 402 listing BOTH rails
+# 1. Unpaid: a 402 that lists both rails
 curl -s -X POST localhost:4031/demo/book -H 'content-type: application/json' -d '{}' | jq .accepts
 
-# 2. Paid (any x402 client) → an artifact, whatever happens
+# 2. Paid (needs PRIVATE_KEY, a Base Sepolia wallet holding test USDC; without it the script stops at the 402)
 npm run client                       # success path
 SIMULATE=failure npm run client      # refund path
 ```
+
+`.env.example` pre-fills the x402 Suite's public receive addresses so the demo boots unconfigured. Read [Which network is live](#which-network-is-live) before you point a wallet at it.
 
 ## Use it as a library
 
@@ -49,7 +48,7 @@ import { paywall, refundHold, executorFromEnv } from "x402-refund-hold";
 const app = express();
 app.use(express.json());
 
-// 1. Dual-rail paywall — the 402 offers Base *and* Solana; the client picks.
+// 1. Dual-rail paywall: the 402 offers Base and Solana; the client picks.
 app.use(paywall({ "POST /book": "$0.01" }, { service: "my-merchant" }));
 
 // 2. Refundable holds on top.
@@ -69,16 +68,16 @@ app.post("/book", holds, async (req, res) => {
 
 | export | what it is |
 |---|---|
-| `paywall(routePrices, { service })` | Dual-rail x402 middleware. `{ "POST /book": "$0.01" }`. Routes not listed stay free. |
-| `refundHold(options)` | The hold middleware. Attaches `req.hold`; returns an object carrying `.ledger` and `.stop()`. |
-| `req.hold.capture({ artifact, refundableForMs })` | Delivered. Opens the refundable window. Returns a **signed** hold record. |
-| `req.hold.refund(reason)` | Money back on the rail it came in on. Returns a **signed** refund record. |
-| `req.hold.void(reason)` | Only for holds that never settled — throws if the payment cleared, so you can't strand a customer by accident. |
-| `RefundLedger` | File-backed hold ledger: `open`, `capture`, `refund`, `void`, `settle`, `list`, `sweepExpired`, `digest`. |
-| `createUsdcRefundExecutor` / `createSolanaUsdcRefundExecutor` / `createDualRailRefundExecutor` | On-chain refunds per rail, or routed automatically. |
-| `executorFromEnv()` | Builds the right executor from env; `undefined` (claim mode) when no key is set. |
-| `sign` / `verify` / `signed` | HMAC-SHA256 over canonical JSON — how records are made verifiable. |
-| `paymentReceipt(res)` | The settlement receipt (rail, network, tx hash/signature, payer) for the current request. |
+| `paywall(routePrices, { service })` | Dual-rail x402 middleware (written for this repo, not `x402-express`, which takes one `payTo`). `{ "POST /book": "$0.01" }`. Routes not listed stay free. |
+| `refundHold(options)` | The hold middleware. Attaches `req.hold`; the returned function also carries `.ledger` and `.stop()`. |
+| `req.hold.capture({ artifact, refundableForMs })` | Delivered. Opens the refundable window (default 24h). Returns a signed hold record. |
+| `req.hold.refund(reason)` | Money back on the rail it came in on. Returns a signed refund record. |
+| `req.hold.void(reason)` | Only for holds whose payment never settled. Throws if the payment cleared, so you cannot strand a customer by accident. |
+| `RefundLedger` | File-backed ledger (`data/holds.json`): `open`, `capture`, `refund`, `void`, `settle`, `list`, `sweepExpired`, `digest`. |
+| `createUsdcRefundExecutor` / `createSolanaUsdcRefundExecutor` / `createDualRailRefundExecutor` | On-chain refunds per rail, or routed by the rail the payment used. |
+| `executorFromEnv()` | Builds the right executor from env, or `undefined` (claim mode) when no refund key is set. |
+| `sign` / `verify` / `signed` | HMAC-SHA256 over canonical JSON, which is how records are made verifiable. |
+| `paymentReceipt(res)` | The settlement receipt (rail, network, tx hash or signature, payer) for the current request. |
 
 ### Hold lifecycle
 
@@ -92,22 +91,22 @@ app.post("/book", holds, async (req, res) => {
   voided                    refunded
 ```
 
-`sweepExpired()` runs on a timer (`sweepIntervalMs`, default 60s): any captured hold whose `refundableUntil` passes without being settled is refunded automatically. That is the "auto-refund if never served" guarantee — it survives your process forgetting.
+`sweepExpired()` runs on a timer inside your process (`sweepIntervalMs`, default 60s). Any `captured` hold whose `refundableUntil` has passed and that nobody finalised with `ledger.settle(id)` is refunded. So the guarantee is "refunded unless you mark it settled": call `settle` once you are sure you delivered. The demo server never calls `settle`.
 
-## Pay on either rail
+## Which network is live
 
-Every 402 advertises **both** rails and the client picks:
+Every 402 advertises both rails and the client picks. The defaults in the code are not symmetric:
 
-| rail | network | asset | payTo | facilitator |
+| rail | default network | asset | facilitator | switch with |
 |---|---|---|---|---|
-| EVM | `base-sepolia` (or `base`) | USDC | `0x40252CFDF8B20Ed757D61ff157719F33Ec332402` | `x402.org/facilitator` |
-| Solana | `solana` (or `solana-devnet`) | USDC | `WwwuGbqHrwF5RG89KhUbmRWEvjnRH9k5kVM5p7T3WwW` | `facilitator.payai.network` |
+| Solana | `solana` (**mainnet**; `solana-devnet` only when `SOLANA_NETWORK=devnet`) | USDC | `facilitator.payai.network` | `SOLANA_NETWORK`, `SOLANA_PAY_TO_ADDRESS` |
+| Base | `base-sepolia` (testnet; `base` when `NETWORK=base`) | USDC | `x402.org/facilitator` | `NETWORK`, `PAY_TO_ADDRESS` |
 
-Refunds go back on the rail the payment arrived on — `hold.rail` records which one, and `createDualRailRefundExecutor` routes accordingly. On Solana the facilitator's `extra.feePayer` sponsors the network fee, so payers need only USDC, no SOL.
+So with the shipped `.env.example`, a Solana payment to the demo is a real $0.01 of mainnet USDC sent to the Suite's public receive address (`WwwuGbqHrwF5RG89KhUbmRWEvjnRH9k5kVM5p7T3WwW`), and the Base rail uses test USDC to `0x40252CFDF8B20Ed757D61ff157719F33Ec332402`. Set `SOLANA_NETWORK=devnet` for a pure testnet run, and set both `*_PAY_TO_ADDRESS` variables to receive funds yourself. Note that the code treats x402.org's facilitator as base-sepolia only, so a Base mainnet setup needs `FACILITATOR_URL=https://facilitator.payai.network` (the tutorial's "Going to mainnet" section lists the full set).
 
-Set `PAY_TO_ADDRESS` / `SOLANA_PAY_TO_ADDRESS` to receive funds yourself; the defaults above are the suite's public receive addresses so the demo runs unconfigured.
+Refunds go back on the rail the payment arrived on (`hold.rail` records which one). On Solana the facilitator's `extra.feePayer` sponsors the network fee, so payers need only USDC, no SOL.
 
-## How x402 works here
+## How the flow works
 
 ```
   agent                      this service                    facilitator
@@ -125,33 +124,59 @@ Set `PAY_TO_ADDRESS` / `SOLANA_PAY_TO_ADDRESS` to receive funds yourself; the de
     │ ◀───────────────────────────│                              │
 ```
 
-If the handler fails, the same 200 carries the signed refund record instead of the confirmation.
+If the handler fails after settlement, the same 200 carries the signed refund record instead of the confirmation. The 402 body is `x402Version: 1`, scheme `exact`, `maxTimeoutSeconds: 60`.
 
-## Real backend / API keys
+## What is real and what is a demo
 
-Nothing here needs an API key. The booking service in `src/service.ts` is a deterministic demo (its outcome is driven by the request's `simulate` field) — the *library* is the product, and it is fully real.
+The library (`paywall`, `refundHold`, the ledger, the executors, signing) is the product and runs real payments. The booking behind `POST /demo/book` (`src/service.ts`) is a deterministic stub: the request's `simulate` field picks the outcome (`success`, `failure` refunds after settlement, `reject` also returns a refund record). Nothing calls an outside API.
 
-The one thing env unlocks is on-chain refunds:
+No API key is needed. The one thing env unlocks is on-chain refunds:
 
 | env | effect |
 |---|---|
-| *(unset)* | Refunds are HMAC-signed **claims** — recorded in the ledger, settled by you out-of-band. `mode: "claim"`. |
-| `REFUND_PRIVATE_KEY` | Real ERC-20 USDC transfers back to the payer on Base. `mode: "onchain"` with a `txHash`. |
+| (unset) | Refunds are HMAC-signed **claims** recorded in the ledger, settled by you out-of-band (`mode: "claim"`). |
+| `REFUND_PRIVATE_KEY` | Real ERC-20 USDC transfers back to the payer on Base (`mode: "onchain"` with a `txHash`). |
 | `SOLANA_REFUND_SECRET_KEY` | Real SPL USDC transfers back on Solana. |
 
-Set both to cover both rails. See `.env.example` — every variable is commented.
+Set both to cover both rails. `SIGNING_SECRET` signs the records; without it a public development secret is used, so anyone can forge a record. Set your own before relying on the signatures. See `.env.example`, where every variable is commented.
+
+## FAQ
+
+### What is x402-refund-hold?
+An npm package (`x402-refund-hold`, version 0.1.0, Apache-2.0) with Express middleware that adds refundable holds on top of an x402 paywall. It records each paid request in a ledger, lets your handler capture or refund it, and signs the result.
+
+### Why does an x402 API need refunds?
+The `exact` scheme settles USDC before your handler runs. If the handler then cannot deliver, the payer has paid for nothing. Returning an error leaves an agent with no proof and no money. This package returns a signed refund record in the 200 body instead.
+
+### Does it actually send the money back?
+Only if you configure a refund key. With no key, a refund is a signed claim in the ledger that you settle yourself. With `REFUND_PRIVATE_KEY` (Base) or `SOLANA_REFUND_SECRET_KEY` (Solana) it sends USDC to the payer on the rail they used. If the on-chain transfer throws, the signed claim still stands and is returned to the customer.
+
+### What is the difference between `void` and `refund`?
+`void` is for a hold whose payment never settled, so there is nothing to send back. It throws if the payment cleared. `refund` is for a settled payment.
+
+### When does a hold refund itself?
+When a `captured` hold passes its `refundableUntil` (24h by default) without `ledger.settle(id)`. The sweep runs in your process every 60s by default, so it needs a running server, and the ledger must persist (`data/holds.json`, put it on a volume).
+
+### Which chains and wallets does it support?
+USDC on Base (Base Sepolia by default) through the x402.org facilitator, and USDC on Solana (mainnet by default) through the PayAI facilitator. Wallets and clients that speak x402 `exact` work, for example `x402-fetch`.
+
+### How does a customer verify a record?
+Every record carries an HMAC-SHA256 signature over canonical JSON. `POST /verify` with `{ payload, signature }` on the demo server returns `{ valid }`. HMAC means the verifier must hold the same `SIGNING_SECRET`, so this proves the merchant issued it, not a public-key signature anyone can check offline.
+
+### Are there tests?
+No test suite ships in this repository. `npm run build` runs `tsc`, and `npm run client` exercises the flow against a running demo server.
 
 ## For AI agents
 
-- **`skill.md`** (repo root) — the agent-facing contract: endpoints, prices, response schemas, error codes.
-- **`/.well-known/x402`** — machine-readable manifest, served by the running app and committed at `public/.well-known/x402`.
-- **`openapi.json`** — OpenAPI 3.1 including the 402 responses and `PaymentRequirements` schema.
-- **MCP** — `examples/mcp-tool.md` shows how to expose this as a Claude tool.
-- **Discovery** — list your deployment on [x402scan.com](https://x402scan.com), the x402 Bazaar, and [agentic.market](https://agentic.market); they index the `.well-known/x402` format above.
+- **`skill.md`** (repo root): the agent-facing contract with endpoints, prices, response schemas and error codes.
+- **`/.well-known/x402`**: machine-readable manifest, served by the running app and committed at `public/.well-known/x402`.
+- **`openapi.json`**: OpenAPI 3.1 including the 402 responses and the `PaymentRequirements` schema.
+- **MCP**: `examples/mcp-tool.md` shows how to expose this as a Claude tool.
+- **Claude Code plugin**: `.claude-plugin/marketplace.json` and `plugins/x402-refund-hold`.
 
 ## Docs
 
-Full docs: **https://nirholas.github.io/x402-refund-hold/** — [tutorial](https://nirholas.github.io/x402-refund-hold/tutorial), [API reference](https://nirholas.github.io/x402-refund-hold/api), [for agents](https://nirholas.github.io/x402-refund-hold/agents).
+Full docs: **https://nirholas.github.io/x402-refund-hold/** with a [tutorial](https://nirholas.github.io/x402-refund-hold/tutorial.md), an [API reference](https://nirholas.github.io/x402-refund-hold/api.md) and a page [for agents](https://nirholas.github.io/x402-refund-hold/agents.md).
 
 ## Support
 
@@ -161,7 +186,7 @@ Part of the [x402 Suite](https://github.com/nirholas/x402-suite).
 
 ## License
 
-Apache-2.0 — see [LICENSE](./LICENSE).
+Apache-2.0, see [LICENSE](./LICENSE).
 
 ## Star History
 

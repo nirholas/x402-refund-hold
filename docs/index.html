@@ -3,8 +3,18 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>x402-refund-hold — refundable holds for x402</title>
-<meta name="description" content="The refundable-hold pattern for x402 as drop-in Express middleware. Charge a hold, auto-refund on failure, ledger included. Pay in USDC on Base or Solana.">
+<title>x402-refund-hold: refundable holds for x402 payments (Express middleware)</title>
+<meta name="description" content="Express middleware for x402 merchants: charge a refundable USDC hold on Base or Solana, auto-refund when the paid call fails, and return a signed record in the 200 body.">
+<link rel="canonical" href="https://nirholas.github.io/x402-refund-hold/">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="x402-refund-hold">
+<meta property="og:title" content="x402-refund-hold: refundable holds for x402 payments (Express middleware)">
+<meta property="og:description" content="Express middleware for x402 merchants: charge a refundable USDC hold on Base or Solana, auto-refund when the paid call fails, and return a signed record in the 200 body.">
+<meta property="og:url" content="https://nirholas.github.io/x402-refund-hold/">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:title" content="x402-refund-hold: refundable holds for x402 payments (Express middleware)">
+<meta name="twitter:description" content="Express middleware for x402 merchants: charge a refundable USDC hold on Base or Solana, auto-refund when the paid call fails, and return a signed record in the 200 body.">
+<script type="application/ld+json">{"@context": "https://schema.org", "@type": "SoftwareSourceCode", "name": "x402-refund-hold", "description": "Express middleware for x402 merchants: charge a refundable USDC hold on Base or Solana, auto-refund when the paid call fails, and return a signed record in the 200 body.", "codeRepository": "https://github.com/nirholas/x402-refund-hold", "url": "https://nirholas.github.io/x402-refund-hold/", "programmingLanguage": "TypeScript", "license": "https://www.apache.org/licenses/LICENSE-2.0", "author": {"@type": "Person", "name": "nirholas", "url": "https://github.com/nirholas"}}</script>
 <style>
   :root {
     --accent: #0052ff;
@@ -95,7 +105,7 @@
   <header>
     <span class="eyebrow">x402 Suite · infrastructure</span>
     <h1>x402-refund-hold</h1>
-    <p class="tagline">The refundable-hold pattern for x402, as drop-in Express middleware. Charge a hold, auto-refund on failure, ledger included — and every outcome comes back as a signed record inside the 200.</p>
+    <p class="tagline">The refundable-hold pattern for x402, as drop-in Express middleware. Charge a hold, auto-refund on failure, ledger included, and every outcome comes back as a signed record inside the 200.</p>
     <div class="rails">
       <span class="pill">Pay in <strong>USDC on Base</strong></span>
       <span class="pill">or <strong>USDC on Solana</strong></span>
@@ -111,15 +121,15 @@
   </header>
 
   <h2>The problem</h2>
-  <p>x402's <code>exact</code> scheme is <strong>pay-then-serve</strong>. By the time your handler runs, the USDC has already moved. So what happens when the thing you just sold doesn't materialise — no availability, upstream 500, the flow timed out?</p>
+  <p>x402's <code>exact</code> scheme is <strong>pay-then-serve</strong>. By the time your handler runs, the USDC has already moved. So what happens when the thing you just sold doesn't materialise (no availability, upstream 500, the flow timed out)?</p>
   <p>Returning <code>409 Sorry</code> is not an answer: you took the money. And the caller is an autonomous agent, so it needs <em>proof</em> of the refund in the response, not an email to a human three days later.</p>
-  <p><code>refundHold()</code> makes that the default. One line of middleware and every paid request resolves to exactly one signed artifact — a captured hold with your confirmation attached, or a refund record the customer can verify.</p>
+  <p><code>refundHold()</code> makes that the default. One line of middleware and every paid request resolves to exactly one signed artifact: a captured hold with your confirmation attached, or a refund record the customer can verify.</p>
 
   <h2>Pricing</h2>
   <table>
     <thead><tr><th>Route</th><th>Price</th><th>What you get back</th></tr></thead>
     <tbody>
-      <tr><td><code>POST /demo/book</code></td><td class="price">$0.01</td><td>Signed confirmation + captured hold, or a signed refund record — always in the 200 body</td></tr>
+      <tr><td><code>POST /demo/book</code></td><td class="price">$0.01</td><td>Signed confirmation + captured hold, or a signed refund record, always in the 200 body</td></tr>
       <tr><td><code>GET /holds/:id</code></td><td class="price">free</td><td>Current ledger state for a hold</td></tr>
       <tr><td><code>POST /verify</code></td><td class="price">free</td><td>Signature check on any record this service issued</td></tr>
       <tr><td><code>GET /health</code></td><td class="price">free</td><td>Liveness + the rails currently advertised</td></tr>
@@ -133,7 +143,7 @@ import { paywall, refundHold, executorFromEnv } from "x402-refund-hold";
 const app = express();
 app.use(express.json());
 
-// 1. Dual-rail paywall — the 402 offers Base *and* Solana; the client picks.
+// 1. Dual-rail paywall: the 402 offers Base *and* Solana; the client picks.
 app.use(paywall({ "POST /book": "$0.01" }, { service: "my-merchant" }));
 
 // 2. Refundable holds on top.
@@ -188,7 +198,7 @@ app.post("/book", holds, async (req, res) =&gt; {
       </g>
     </svg>
   </div>
-  <p>Both terminal states are <code>200</code>. The refund path is not an error path — it is the artifact you paid for when the booking could not happen.</p>
+  <p>Both terminal states are <code>200</code>. The refund path is not an error path: it is the artifact you paid for when the booking could not happen.</p>
 
   <h2>Both rails, always</h2>
   <table>
@@ -198,7 +208,8 @@ app.post("/book", holds, async (req, res) =&gt; {
       <tr><td>Solana</td><td><code>solana</code> / <code>solana-devnet</code></td><td><code>WwwuGbqHrwF5RG89KhUbmRWEvjnRH9k5kVM5p7T3WwW</code></td><td>PayAI</td></tr>
     </tbody>
   </table>
-  <p>Refunds return on the rail the payment arrived on — <code>hold.rail</code> records which one, and <code>createDualRailRefundExecutor</code> routes accordingly. On Solana the facilitator sponsors the network fee, so payers need only USDC and no SOL.</p>
+  <p>Refunds return on the rail the payment arrived on, <code>hold.rail</code> records which one, and <code>createDualRailRefundExecutor</code> routes accordingly. On Solana the facilitator sponsors the network fee, so payers need only USDC and no SOL.</p>
+  <p>Defaults in the code: the Solana rail is <code>solana</code> mainnet unless <code>SOLANA_NETWORK=devnet</code>, and the Base rail is <code>base-sepolia</code> (test USDC). Set <code>SOLANA_NETWORK=devnet</code> for a pure testnet run.</p>
 
   <h2>Docs</h2>
   <div class="cards">

@@ -1,54 +1,44 @@
 # AGENTS.md
 
-Operating notes for AI coding agents (Claude Code, Codex, Cursor, Copilot and others) working in this repository. Everything here is derived from the files actually in the tree, so trust it over guesses, and update it when the facts change.
+Notes for AI coding agents (Claude Code, Codex, Cursor, Copilot and others) working in this repository. Everything here comes from the files in the tree, so trust it over guesses and update it when the facts change.
 
 ## What this repository is
 
-The $0.01 refundable-hold pattern as drop-in Express middleware - charge a hold, auto-refund on failure, ledger included
+`x402-refund-hold` is an Express middleware library (npm package, version 0.1.0, Apache-2.0) that puts a refundable hold on top of an x402 paywall. It also ships a demo server on port 4031 that sells a stubbed booking at `POST /demo/book` for $0.01. Node `^22.20.0 || >=24.5.0`, TypeScript in strict mode, npm (`package-lock.json`).
 
-- Homepage: https://nirholas.github.io/x402-refund-hold/
-- Source: https://github.com/nirholas/x402-refund-hold
-- Primary language: TypeScript
-- License: Apache License 2.0 (see the LICENSE file)
+## Layout
 
-## Repository layout
-
-- `docs/`
-- `examples/`
-- `public/`
-- `src/`
-- `README.md`
-- `LICENSE`
-- `package.json`
-
-## Setup
-
-```bash
-npm install
-```
+- `src/index.ts`: the public exports (`paywall`, `refundHold`, `RefundLedger`, refund executors, `sign` and `verify`).
+- `src/payments.ts`: dual-rail x402 paywall. Builds the 402 `accepts` array for Base and Solana and verifies and settles through each rail's facilitator.
+- `src/middleware.ts`: `refundHold()`, `req.hold` (`capture`, `refund`, `void`) and the expiry sweep timer.
+- `src/ledger.ts`: file-backed `RefundLedger` (`data/holds.json`), hold states `held`, `captured`, `settled`, `refunded`, `voided`.
+- `src/executor.ts`: on-chain USDC refunds (viem on Base, `@solana/spl-token` on Solana). `executorFromEnv()` returns `undefined` (claim mode) when no refund key is set.
+- `src/sign.ts`: HMAC-SHA256 over canonical JSON. `src/schemas.ts` is generated from `openapi.json`.
+- `src/server.ts` and `src/service.ts`: the demo server and its deterministic booking stub.
+- `public/`: served by the demo app (`index.html`, `openapi.json`, `.well-known/x402`). `docs/` is the GitHub Pages site (legacy build from `main:/docs`, `.nojekyll`, so `.md` files there are served raw). They are different files.
+- `skill.md`, `llms.txt`, `llms-full.txt`, `plugins/`, `.claude-plugin/`: agent-facing material. `examples/agent-client.ts` is the paying client.
+- `vendor/bigint-buffer`: a patched copy wired in through `overrides`. Do not remove it.
 
 ## Commands
 
 | Task | Command |
 |---|---|
-| dev | `npm run dev` |
-| start | `npm start` |
-| build | `npm run build` |
+| Run the demo server (reads `.env`) | `npm run dev` |
+| Typecheck and build to `dist/` | `npm run build` |
+| Run the built server | `npm start` |
+| Paying example client | `npm run client` (needs `PRIVATE_KEY`, a Base Sepolia wallet with test USDC) |
 
-Run the test and lint commands above before you consider a change finished. If a command fails on code you did not touch, say so in your report instead of silently skipping it.
+There is no test suite. Verify changes with `npm run build` and, for behaviour, a request against `npm run dev`.
 
-## Conventions
+## Rules
 
-- TypeScript runs in strict mode; do not loosen `tsconfig.json` to make an error go away.
-- `.env` files are gitignored; never commit credentials, and read configuration from environment variables.
-- Commit messages follow Conventional Commits (`type(scope): summary`), matching the existing history.
-- Read the surrounding code before adding to it, and match its naming, file organisation and error-handling style.
-- Keep `README.md` accurate: if a change alters behaviour, commands or configuration, update the docs in the same commit.
-- Do not leave TODO comments, stub functions, placeholder data or commented-out code behind. Finish what you start or leave it out.
-- Small, focused commits with a subject line that describes the change, not the act of committing.
+- The Solana rail defaults to **mainnet** (`SOLANA_NETWORK` is `devnet` only when set to exactly that) and the Base rail to `base-sepolia`. Never write docs that call the demo testnet-only.
+- `void()` must keep throwing for a settled payment. A settled hold is refunded, never voided.
+- A paid route must not return a bare 4xx or 5xx after settlement. Return a refund record in a 200.
+- Do not commit `.env`, keys or `data/holds.json`. `SIGNING_SECRET` falls back to a public dev secret, so never present signatures as strong without it.
+- Keep `README.md`, `skill.md` and `openapi.json` in step with `src/`. Conventional Commits.
 
 ## Where to raise things
 
-- Bugs and feature requests: https://github.com/nirholas/x402-refund-hold/issues
-- Questions and ideas: https://github.com/nirholas/x402-refund-hold/discussions
-- Security issues: report privately at https://github.com/nirholas/x402-refund-hold/security/advisories/new, never in a public issue.
+- Bugs and features: https://github.com/nirholas/x402-refund-hold/issues
+- Security: https://github.com/nirholas/x402-refund-hold/security/advisories/new (private, never a public issue)

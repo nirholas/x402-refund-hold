@@ -1,7 +1,7 @@
 {
   "name": "x402-refund-hold",
   "version": "0.1.0",
-  "description": "The $0.01 refundable-hold pattern as drop-in Express middleware — charge a hold, auto-refund on failure, ledger included",
+  "description": "Express middleware for x402 merchants: charge a refundable USDC hold on Base or Solana, auto-refund when the paid call fails, and return an HMAC-signed record. Ledger and on-chain refund executors included.",
   "type": "module",
   "license": "Apache-2.0",
   "repository": {
@@ -11,6 +11,7 @@
   "homepage": "https://nirholas.github.io/x402-refund-hold/",
   "keywords": [
     "x402",
+    "http-402",
     "micropayments",
     "usdc",
     "solana",
@@ -20,7 +21,9 @@
     "refunds",
     "refundable-hold",
     "express-middleware",
-    "ledger"
+    "ledger",
+    "payments",
+    "typescript"
   ],
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
@@ -74,5 +77,8 @@
     "bigint-buffer": "$bigint-buffer",
     "ws@>=8.0.0 <8.23.0": "^8.23.1",
     "ws@>=7.0.0 <7.5.14": "^7.5.14"
+  },
+  "bugs": {
+    "url": "https://github.com/nirholas/x402-refund-hold/issues"
   }
 }
