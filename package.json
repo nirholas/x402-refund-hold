@@ -49,7 +49,7 @@
     "@solana/spl-token": "^0.4.15",
     "@solana/web3.js": "^1.98.4",
     "@three-ws/x402-payment-modal": "^1.2.0",
-    "dotenv": "^16.4.5",
+    "dotenv": "^18.0.10",
     "express": "^4.21.2",
     "viem": "^2.21.0",
     "x402": "^1.2.0"
