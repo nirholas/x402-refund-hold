@@ -11,8 +11,10 @@
  * const app = express();
  * app.use(express.json());
  *
- * // 1. Dual-rail paywall: the 402 offers Base *and* Solana; the client picks.
- * app.use(paywall({ "POST /book": "$0.01" }, { service: "my-merchant" }));
+ * // 1. Dual-rail x402 v2 paywall: the 402 offers Base *and* Solana; the client
+ * //    picks. `settleFirst`: the payment settles before the handler runs, so a
+ * //    refund only ever returns money that actually arrived.
+ * app.use(paywall({ "POST /book": { price: "$0.01", settleFirst: true } }, { service: "my-merchant" }));
  *
  * // 2. Refundable holds on top of it.
  * const holds = refundHold({ executor: executorFromEnv() });
@@ -68,6 +70,7 @@ export {
 export {
   paywall,
   paymentReceipt,
+  facilitatorUrl,
   activeRails,
   routeMatches,
   usingSuiteDefaultPayTo,
@@ -76,6 +79,7 @@ export {
   DEFAULT_SOLANA_PAY_TO,
   type PaymentReceipt,
   type PaywallOptions,
+  type PricedRoute,
   type RailInfo,
   type RoutePrices,
   type RouteSchema,

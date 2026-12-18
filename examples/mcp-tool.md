@@ -5,7 +5,7 @@ A small MCP server that lets Claude book through this service and — crucially 
 ## Install
 
 ```bash
-npm install @modelcontextprotocol/sdk x402-fetch viem zod
+npm install @modelcontextprotocol/sdk @x402/fetch @x402/evm @x402/core viem zod
 ```
 
 ## The server
@@ -15,7 +15,9 @@ npm install @modelcontextprotocol/sdk x402-fetch viem zod
 ```ts
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import { wrapFetchWithPayment, decodeXPaymentResponse } from "x402-fetch";
+import { decodePaymentResponseHeader } from "@x402/core/http";
+import { ExactEvmScheme } from "@x402/evm/exact/client";
+import { wrapFetchWithPayment, x402Client } from "@x402/fetch";
 import { privateKeyToAccount } from "viem/accounts";
 import { z } from "zod";
 
@@ -23,7 +25,11 @@ const BASE_URL = process.env.REFUND_HOLD_URL ?? "http://localhost:4031";
 
 // The agent's wallet. Cap what a single call may ever sign — 0.10 USDC here.
 const account = privateKeyToAccount(process.env.PRIVATE_KEY as `0x${string}`);
-const pay = wrapFetchWithPayment(fetch, account, 100_000n);
+const client = new x402Client().register("eip155:*", new ExactEvmScheme(account));
+client.onBeforePaymentCreation(async ({ selectedRequirements }) => {
+  if (BigInt(selectedRequirements.amount) > 100_000n) return { abort: true, reason: "over the 0.10 USDC per-call cap" };
+});
+const pay = wrapFetchWithPayment(fetch, client);
 
 const server = new McpServer({ name: "x402-refund-hold", version: "0.1.0" });
 
@@ -45,8 +51,8 @@ server.tool(
     });
 
     const artifact = await res.json();
-    const receiptHeader = res.headers.get("x-payment-response");
-    const receipt = receiptHeader ? decodeXPaymentResponse(receiptHeader) : null;
+    const receiptHeader = res.headers.get("PAYMENT-RESPONSE");
+    const receipt = receiptHeader ? decodePaymentResponseHeader(receiptHeader) : null;
 
     return {
       content: [
@@ -106,8 +112,8 @@ await server.connect(new StdioServerTransport());
 
 ## Notes that matter in practice
 
-- **Budget cap.** The third argument to `wrapFetchWithPayment` is the maximum atomic USDC a single call may sign. Set it. An agent loop with an uncapped wallet is a liability.
+- **Budget cap.** The `onBeforePaymentCreation` hook sees the requirement (`selectedRequirements.amount`, atomic USDC) before anything is signed and can abort. Set a cap. An agent loop with an uncapped wallet is a liability.
 - **Refunds are not errors.** `isError` keys off the HTTP status, never off `outcome`. If you set `isError: true` on a refund, the model will retry a call that already gave it everything it was owed.
 - **Surface the receipt.** Returning `paymentReceipt` alongside the artifact lets the model tell the user exactly what was spent and on which chain.
-- **Solana wallets.** `x402-fetch` covers the EVM rail. For a Phantom-style Solana signer, build the SPL transfer with `@three-ws/x402-payment-modal/server` (see [`agent-client.ts`](./agent-client.ts)) and set the `X-PAYMENT` header yourself — the tool shape above is unchanged.
+- **Solana wallets.** Register `ExactSvmScheme` from `@x402/svm/exact/client` for `"solana:*"` on the same `x402Client` (see [`agent-client.ts`](./agent-client.ts)); the 402 already advertises the Solana rail, so the tool shape above is unchanged.
 - **Free tools stay free.** `check_hold` and `verify_record` hit unpaid routes; don't route them through the paying fetch.

@@ -9,16 +9,22 @@ import { signed, type SignedRecord } from "./sign.js";
  * refundable-hold pattern. Mount it AFTER the x402 paywall on any route whose
  * price should be refundable.
  *
- * The problem it solves: x402's `exact` scheme is pay-then-serve. By the time
- * your handler runs, USDC has already moved. If the thing you sold then fails
- * to materialise — no availability, upstream 500, flow timed out — you owe the
- * customer their money back, and an agent on the other end needs *proof* of
- * that, in the response, not an email three days later.
+ * The problem it solves: on a route that settles before its handler runs
+ * (`{ price, settleFirst: true }` in the paywall), USDC has already moved by
+ * the time your handler runs. If the thing you sold then fails to materialise —
+ * no availability, upstream 500, flow timed out — you owe the customer their
+ * money back, and an agent on the other end needs *proof* of that, in the
+ * response, not an email three days later.
+ *
+ * On a route that uses the paywall's default flow (settle only after the
+ * handler answered below 400), a failure the handler reports with a 4xx/5xx
+ * is never charged: the hold is voided. A hold captured there is marked
+ * settled once the payment settles after the handler.
  *
  * Per request this middleware:
- *  1. Reads the settlement receipt the paywall attached (payer, amount, rail,
- *     tx hash / signature). Without one it still opens an unsettled hold, so
- *     the same code works on free/testing routes.
+ *  1. Reads the payment the paywall attached (payer, amount, rail, and the tx
+ *     hash / signature once settled). Without one it still opens an unsettled
+ *     hold, so the same code works on free/testing routes.
  *  2. Opens a `held` entry in the RefundLedger and exposes `req.hold`.
  *  3. Auto-resolves on response finish if the handler didn't:
  *     settled → `captured`; never settled → `voided`.
@@ -37,26 +43,33 @@ export interface HoldHandle {
   payer: string;
   /** Hold amount in USD. */
   amountUsd: number;
-  /** Settlement network, e.g. `base-sepolia` or `solana`. */
+  /** Settlement network (CAIP-2), e.g. `eip155:84532` or `solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1`. */
   network: string;
   /** Which rail actually paid. */
   rail: "evm" | "solana" | "none";
   /** Settlement transaction hash (Base) or signature (Solana), when settled. */
   transaction: string | null;
-  /** True once the paywall has settled a payment for this request. */
+  /**
+   * True when the paywall settled the payment before the handler ran
+   * (settle-first routes). On the default flow it is false inside the handler:
+   * the payment settles after the handler answers below 400.
+   */
   settled: boolean;
   /** Capture the hold: obligation delivered, refundable window opens. */
   capture(opts?: { artifact?: unknown; refundableForMs?: number }): SignedRecord<Hold>;
   /**
    * Refund the hold. Executes an on-chain USDC transfer when a RefundExecutor
-   * is configured, otherwise issues a signed refund claim. Returns the signed
-   * record for embedding in the response body.
+   * is configured and the payment has settled, otherwise issues a signed refund
+   * claim. Returns the signed record for embedding in the response body. Mount
+   * paid routes that refund with `{ price, settleFirst: true }` in the paywall,
+   * so the payment has settled before the handler decides.
    */
   refund(reason: string): Promise<SignedRecord<RefundRecord>>;
   /**
    * Void a hold whose payment never settled — nothing to send back. Throws if
    * the payment *did* settle: use {@link refund} there, or the customer is out
-   * of pocket with no record.
+   * of pocket with no record. On a route that settles after the handler, answer
+   * with a status >= 400 after voiding, so the paywall does not settle.
    */
   void(reason: string): SignedRecord<Hold>;
   /** Current ledger snapshot for this hold. */
@@ -104,9 +117,10 @@ export interface HoldPayment {
 }
 
 /**
- * Read the payment behind a request: the paywall's settlement receipt when
- * present, otherwise a best-effort decode of the raw `X-PAYMENT` header (which
- * is all that's available if payment is settled downstream of this middleware).
+ * Read the payment behind a request: the paywall's receipt when present,
+ * otherwise a best-effort decode of the raw x402 v2 `PAYMENT-SIGNATURE` header
+ * (which is all that's available if payment is handled downstream of this
+ * middleware).
  */
 export function readPayment(req: Request, res: Response): HoldPayment {
   const receipt = paymentReceipt(res) as PaymentReceipt | null;
@@ -117,31 +131,34 @@ export function readPayment(req: Request, res: Response): HoldPayment {
       network: receipt.network,
       rail: receipt.rail,
       transaction: receipt.transaction,
-      settled: true,
+      // Settle-first routes carry the tx hash here; on the default flow it is
+      // filled in only after the handler answered.
+      settled: receipt.transaction !== null,
     };
   }
-  return { ...decodePaymentHeader(req.header("X-PAYMENT")), transaction: null, settled: false };
+  return { ...decodePaymentHeader(req.header("PAYMENT-SIGNATURE")), transaction: null, settled: false };
 }
 
-/** Best-effort decode of the base64 `X-PAYMENT` header (both rails). */
+/** Best-effort decode of the base64 x402 v2 `PAYMENT-SIGNATURE` header (both rails). */
 export function decodePaymentHeader(
   header: string | undefined,
 ): Pick<HoldPayment, "payer" | "amountUsd" | "network" | "rail"> {
   if (!header) return { payer: "unknown", amountUsd: 0, network: "unknown", rail: "none" };
   try {
     const parsed = JSON.parse(Buffer.from(header, "base64").toString("utf8")) as {
-      network?: string;
+      accepted?: { network?: string; amount?: string };
       payload?: { authorization?: { from?: string; value?: string }; signer?: string; transaction?: string };
     };
-    const network = parsed.network ?? "unknown";
+    const network = parsed.accepted?.network ?? "unknown";
     const auth = parsed.payload?.authorization;
+    const atomic = auth?.value ?? parsed.accepted?.amount;
     return {
       // EVM `exact` carries an EIP-3009 authorization; Solana `exact` carries a
       // signed transaction whose signer is the payer.
       payer: auth?.from ?? parsed.payload?.signer ?? "unknown",
-      amountUsd: auth?.value ? Number(auth.value) / 1e6 : 0,
+      amountUsd: atomic ? Number(atomic) / 1e6 : 0,
       network,
-      rail: network.startsWith("solana") ? "solana" : "evm",
+      rail: network === "unknown" ? "none" : network.startsWith("solana:") ? "solana" : "evm",
     };
   } catch {
     return { payer: "unknown", amountUsd: 0, network: "unknown", rail: "none" };
@@ -217,7 +234,10 @@ export function refundHold(options: RefundHoldOptions = {}): RefundHoldMiddlewar
       async refund(reason: string) {
         resolved = true;
         const { record } = ledger.refund(hold.id, reason);
-        await executeRefund(record);
+        // Never send money back for a payment that has not settled (a route on
+        // the paywall's default flow settles only after the handler answered):
+        // record a signed claim instead of running the on-chain executor.
+        if (payment.settled) await executeRefund(record);
         return signed(record);
       },
       void(reason: string) {
@@ -238,7 +258,23 @@ export function refundHold(options: RefundHoldOptions = {}): RefundHoldMiddlewar
     req.hold = handle;
 
     res.on("finish", () => {
-      if (resolved) return;
+      // On the default flow the paywall settles after the handler answered;
+      // by now its receipt carries the transaction if the payment settled.
+      const late = paymentReceipt(res);
+      const settledLate = !payment.settled && !!late?.transaction;
+      if (settledLate) {
+        payment.settled = true;
+        payment.transaction = late.transaction;
+        payment.payer = late.payer ?? payment.payer;
+        const current = ledger.markSettled(hold.id, late.transaction!, payment.payer);
+        if (current?.status === "voided") {
+          console.warn(
+            `[refund-hold] hold ${hold.id} was voided but its payment settled (${payment.transaction}): ` +
+              "answer with a status >= 400 after void() so the paywall does not settle",
+          );
+        }
+      }
+      if (resolved && !settledLate) return;
       const current = ledger.get(hold.id);
       if (!current || current.status !== "held") return;
       if (payment.settled) {

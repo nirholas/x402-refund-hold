@@ -174,6 +174,22 @@ export class RefundLedger {
     return { ...hold };
   }
 
+  /**
+   * Record that the payment behind a hold settled. Used when the paywall
+   * settles after the handler answered (the x402 v2 default flow), so the hold
+   * was opened before the transaction existed.
+   */
+  markSettled(id: string, paymentTx: string, payer?: string): Hold | undefined {
+    const hold = this.holds.get(id);
+    if (!hold) return undefined;
+    hold.settled = true;
+    hold.paymentTx = paymentTx;
+    if (payer && hold.payer === "unknown") hold.payer = payer;
+    hold.updatedAt = new Date().toISOString();
+    this.save();
+    return { ...hold };
+  }
+
   /** Attach an on-chain refund tx to a hold after the executor ran. */
   attachRefundTx(id: string, txHash: string): Hold | undefined {
     const hold = this.holds.get(id);

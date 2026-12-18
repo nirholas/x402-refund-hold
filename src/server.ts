@@ -1,12 +1,20 @@
 import "dotenv/config";
 import express from "express";
 import { readFileSync } from "node:fs";
-import { activeRails, mountSolanaCheckout, paywall, usingSuiteDefaultPayTo } from "./payments.js";
+import {
+  activeRails,
+  facilitatorUrl,
+  mountSolanaCheckout,
+  paywall,
+  usingSuiteDefaultPayTo,
+  type RoutePrices,
+} from "./payments.js";
 import { refundHold } from "./middleware.js";
 import { ROUTE_SCHEMAS } from "./schemas.js";
 import { executorFromEnv } from "./executor.js";
 import { verify } from "./sign.js";
 import { tryBooking, type BookingRequest } from "./service.js";
+import { liveManifest } from "./x402.js";
 
 /**
  * Demo server for x402-refund-hold. The library is the primary artifact —
@@ -25,12 +33,17 @@ const port = Number(process.env.PORT || 4031);
 const app = express();
 app.use(express.json());
 
-const PRICES: Record<string, string> = {
-  "POST /demo/book": "$0.01",
+const PRICES: RoutePrices = {
+  // Settles BEFORE the handler runs. The handler may refund the payment, as an
+  // on-chain USDC transfer back to the payer when a refund key is set, and the
+  // hold records the payment's transaction hash. Refunding money that has not
+  // settled yet would pay the refund out of the merchant's pocket if the
+  // settlement then failed, so this route must know the funds moved first.
+  "POST /demo/book": { price: "$0.01", settleFirst: true },
 };
 
 // `schemas` publishes each paid route's request/response contract inside the 402
-// challenge (`accepts[].outputSchema`), so an agent that hits the paywall knows
+// challenge (the x402 v2 Bazaar extension, `extensions.bazaar`), so an agent that hits the paywall knows
 // how to call the route and what it will get back without reading the OpenAPI
 // document first. Generated from openapi.json — see src/schemas.ts.
 app.use(paywall(PRICES, { service: "x402-refund-hold", schemas: ROUTE_SCHEMAS }));
@@ -55,11 +68,11 @@ app.post("/demo/book", holds, async (req, res) => {
     return;
   }
 
-  // Both remaining outcomes mean the booking did not happen. x402's `exact`
-  // scheme is pay-then-serve, so the customer's USDC has *already* moved by the
-  // time this handler runs — the only honest response is a refund, returned as
-  // a signed record in the 200 body. Never a bare 4xx: that would take the
-  // money and hand back nothing the agent can act on.
+  // Both remaining outcomes mean the booking did not happen. This route
+  // settles before the handler (settleFirst above), so the customer's USDC has
+  // *already* moved by the time this handler runs — the only honest response
+  // is a refund, returned as a signed record in the 200 body. Never a bare 4xx:
+  // that would take the money and hand back nothing the agent can act on.
   const refund = await hold.refund(outcome.reason);
   res.json({
     outcome: outcome.kind === "failed" ? "refunded" : "rejected",
@@ -86,8 +99,24 @@ app.post("/verify", (req, res) => {
   res.json({ valid: verify(payload, signature) });
 });
 
-app.get("/.well-known/x402", (_req, res) => {
-  res.type("application/json").send(readFileSync("public/.well-known/x402", "utf8"));
+// Discovery manifest with the live rails (networks, payTo, facilitator), so it
+// never advertises a network or address this process would not accept.
+const manifest = JSON.parse(readFileSync("public/.well-known/x402", "utf8")) as Record<string, unknown>;
+app.get("/.well-known/x402", async (_req, res) => {
+  const doc = await liveManifest(manifest);
+  const live = (doc.payment as { rails: { rail: string; network: string; label: string; payTo: string }[] }).rails;
+  const accepts = ((doc.resources as { accepts?: { network: string; asset: string }[] }[] | undefined)?.[0]
+    ?.accepts ?? []) as { network: string; asset: string }[];
+  doc.rails = live.map((r) => ({
+    rail: r.rail,
+    network: r.network,
+    label: r.label,
+    asset: "USDC",
+    assetAddress: accepts.find((a) => a.network === r.network)?.asset,
+    payTo: r.payTo,
+    facilitator: facilitatorUrl(),
+  }));
+  res.type("application/json").send(JSON.stringify(doc, null, 2));
 });
 
 app.get("/health", (_req, res) => {
@@ -104,8 +133,9 @@ app.listen(port, () => {
   console.log(`\nx402-refund-hold demo server on http://localhost:${port}`);
   console.log("\nPayment rails (client picks one):");
   for (const rail of activeRails()) {
-    console.log(`  ${rail.rail.padEnd(7)} ${rail.network.padEnd(14)} USDC → ${rail.payTo}`);
+    console.log(`  ${rail.rail.padEnd(7)} ${rail.network.padEnd(40)} USDC → ${rail.payTo}`);
   }
+  console.log(`  facilitator: ${facilitatorUrl()}`);
   if (usingSuiteDefaultPayTo()) {
     console.log("  note: using suite default payTo — set PAY_TO_ADDRESS / SOLANA_PAY_TO_ADDRESS to receive funds yourself");
   }
@@ -113,6 +143,8 @@ app.listen(port, () => {
     `\nRefund mode: ${process.env.REFUND_PRIVATE_KEY ? "on-chain USDC transfers" : "signed refund claims (set REFUND_PRIVATE_KEY for on-chain)"}`,
   );
   console.log("\nPaid routes:");
-  for (const [route, price] of Object.entries(PRICES)) console.log(`  ${route}  ${price} (refundable hold)`);
+  for (const [route, spec] of Object.entries(PRICES)) {
+    console.log(`  ${route}  ${typeof spec === "string" ? spec : spec.price} (refundable hold, settles before the handler)`);
+  }
   console.log("\nFree routes:\n  GET /holds/:id\n  POST /verify\n  GET /.well-known/x402\n  GET /health\n");
 });

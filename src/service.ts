@@ -10,7 +10,7 @@ export interface BookingRequest {
   name?: string;
   time?: string;
   partySize?: number;
-  /** "success" (default) | "failure" (settle then refund) | "reject" (void before settlement) */
+  /** "success" (default) | "failure" (refund after settlement) | "reject" (refund after settlement; the demo route settles first) */
   simulate?: string;
 }
 

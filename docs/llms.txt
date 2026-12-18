@@ -2,7 +2,7 @@
 
 > Express middleware for x402 merchants: charge a refundable USDC hold on Base or Solana, auto-refund when the paid call fails, and return a signed record in the 200 body.
 
-x402-refund-hold is a TypeScript library (npm package `x402-refund-hold`, Apache-2.0, Node ^22.20.0 or >=24.5.0). It adds a dual-rail x402 paywall, a file-backed hold ledger, optional on-chain USDC refunds and HMAC-signed hold and refund records. The demo server sells a stubbed restaurant booking at POST /demo/book for $0.01. The Solana rail defaults to mainnet and the Base rail to base-sepolia.
+x402-refund-hold is a TypeScript library (npm package `x402-refund-hold`, Apache-2.0, Node ^22.20.0 or >=24.5.0). It adds a dual-rail x402 paywall, a file-backed hold ledger, optional on-chain USDC refunds and HMAC-signed hold and refund records. The demo server sells a stubbed restaurant booking at POST /demo/book for $0.01. It speaks x402 v2; both rails default to testnets (Base Sepolia and Solana Devnet), and the demo route settles before its handler because the handler may refund.
 
 ## Docs
 

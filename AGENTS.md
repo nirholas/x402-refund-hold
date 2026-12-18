@@ -9,7 +9,8 @@ Notes for AI coding agents (Claude Code, Codex, Cursor, Copilot and others) work
 ## Layout
 
 - `src/index.ts`: the public exports (`paywall`, `refundHold`, `RefundLedger`, refund executors, `sign` and `verify`).
-- `src/payments.ts`: dual-rail x402 paywall. Builds the 402 `accepts` array for Base and Solana and verifies and settles through each rail's facilitator.
+- `src/payments.ts`: dual-rail x402 v2 paywall. Builds the 402 `accepts` array for Base and Solana, verifies through the facilitator, and settles after the handler (default) or before it (`settleFirst` routes).
+- `src/x402.ts`: the shared x402 v2 protocol layer (headers, CAIP-2, facilitator, Bazaar extension).
 - `src/middleware.ts`: `refundHold()`, `req.hold` (`capture`, `refund`, `void`) and the expiry sweep timer.
 - `src/ledger.ts`: file-backed `RefundLedger` (`data/holds.json`), hold states `held`, `captured`, `settled`, `refunded`, `voided`.
 - `src/executor.ts`: on-chain USDC refunds (viem on Base, `@solana/spl-token` on Solana). `executorFromEnv()` returns `undefined` (claim mode) when no refund key is set.
@@ -32,9 +33,11 @@ There is no test suite. Verify changes with `npm run build` and, for behaviour, 
 
 ## Rules
 
-- The Solana rail defaults to **mainnet** (`SOLANA_NETWORK` is `devnet` only when set to exactly that) and the Base rail to `base-sepolia`. Never write docs that call the demo testnet-only.
+- Both rails default to testnets: Base Sepolia (`eip155:84532`) and Solana Devnet (`solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1`); Solana follows `NETWORK` unless `SOLANA_NETWORK` is set, and `NETWORK=base` moves both to mainnet. One facilitator (x402.org on testnets, PayAI on mainnet) settles both rails.
 - `void()` must keep throwing for a settled payment. A settled hold is refunded, never voided.
-- A paid route must not return a bare 4xx or 5xx after settlement. Return a refund record in a 200.
+- Paid routes that may refund must use `{ price, settleFirst: true }` in the paywall (as `POST /demo/book` does), so the payment settled before the handler decides. Such a route must not return a bare 4xx or 5xx after settlement. Return a refund record in a 200.
+- Routes on the paywall's default flow settle only if the handler answered below 400, so a 4xx there is not charged.
+- `src/x402.ts` is the shared x402 v2 protocol layer, copied verbatim across the x402 Suite. Do not edit it; put repo logic in `src/payments.ts`.
 - Do not commit `.env`, keys or `data/holds.json`. `SIGNING_SECRET` falls back to a public dev secret, so never present signatures as strong without it.
 - Keep `README.md`, `skill.md` and `openapi.json` in step with `src/`. Conventional Commits.
 

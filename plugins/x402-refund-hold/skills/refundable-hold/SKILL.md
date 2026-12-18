@@ -35,7 +35,7 @@ The full request and response schemas are in `skill.md` at the repo root (the ru
 
 ## Paying
 
-Paid routes answer an unpaid request with HTTP 402 and an `accepts` array with one entry per rail (USDC on Base and USDC on Solana). A client picks an entry, signs, and retries with the `X-PAYMENT` header. The 200 body carries the artifact and an `X-PAYMENT-RESPONSE` header carries the settlement receipt. Any x402 client works (`x402-fetch` with `viem` on the EVM rail). Each paid call spends real USDC on whichever network the server is configured for (`NETWORK`, `SOLANA_NETWORK`), so show the user the route, price and network and get a yes before paying.
+Paid routes answer an unpaid request with HTTP 402 and an x402 v2 challenge in the `PAYMENT-REQUIRED` header (and the body): an `accepts` array with one entry per rail (USDC on Base and USDC on Solana, CAIP-2 networks). A client picks an entry, signs, and retries with the `PAYMENT-SIGNATURE` header. `POST /demo/book` settles before its handler runs, so a failed booking comes back as a refund record. The 200 body carries the artifact and a `PAYMENT-RESPONSE` header carries the settlement receipt. Any x402 v2 client works (`@x402/fetch` with `@x402/evm` and `viem` on the EVM rail). Each paid call spends real USDC on whichever network the server is configured for (`NETWORK`, `SOLANA_NETWORK`), so show the user the route, price and network and get a yes before paying.
 
 ## Worked example
 

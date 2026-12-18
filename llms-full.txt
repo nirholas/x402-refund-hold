@@ -17,7 +17,7 @@ Requires Node `^22.20.0 || >=24.5.0` and Express 4. The repo also ships a small 
 
 ## The problem
 
-x402's `exact` scheme is **pay-then-serve**. By the time your handler runs, the USDC has already moved. So what happens when the thing you just sold does not materialise: no availability, an upstream 500, a flow that timed out?
+When a paid route settles the payment **before** its handler runs (a booking, a voucher, anything you must not hand out before the money arrived), the USDC has already moved by the time your handler runs. So what happens when the thing you just sold does not materialise: no availability, an upstream 500, a flow that timed out?
 
 Returning `409 Sorry` is not an answer. You took the money, and the caller is an autonomous agent that needs proof of the refund in the response, not an email three days later.
 
@@ -52,8 +52,10 @@ import { paywall, refundHold, executorFromEnv } from "x402-refund-hold";
 const app = express();
 app.use(express.json());
 
-// 1. Dual-rail paywall: the 402 offers Base and Solana; the client picks.
-app.use(paywall({ "POST /book": "$0.01" }, { service: "my-merchant" }));
+// 1. Dual-rail x402 v2 paywall: the 402 offers Base and Solana; the client picks.
+//    settleFirst: the payment settles before the handler runs, so a refund only
+//    ever returns money that actually arrived.
+app.use(paywall({ "POST /book": { price: "$0.01", settleFirst: true } }, { service: "my-merchant" }));
 
 // 2. Refundable holds on top.
 const holds = refundHold({ executor: executorFromEnv() });
@@ -72,16 +74,16 @@ app.post("/book", holds, async (req, res) => {
 
 | export | what it is |
 |---|---|
-| `paywall(routePrices, { service })` | Dual-rail x402 middleware (written for this repo, not `x402-express`, which takes one `payTo`). `{ "POST /book": "$0.01" }`. Routes not listed stay free. |
+| `paywall(routePrices, { service })` | Dual-rail x402 v2 middleware on the official `@x402/*` packages. `{ "POST /book": "$0.01" }` verifies, runs the handler and settles only if it answered below 400; `{ "POST /book": { price: "$0.01", settleFirst: true } }` settles before the handler (use this for routes that refund). Routes not listed stay free. |
 | `refundHold(options)` | The hold middleware. Attaches `req.hold`; the returned function also carries `.ledger` and `.stop()`. |
 | `req.hold.capture({ artifact, refundableForMs })` | Delivered. Opens the refundable window (default 24h). Returns a signed hold record. |
-| `req.hold.refund(reason)` | Money back on the rail it came in on. Returns a signed refund record. |
-| `req.hold.void(reason)` | Only for holds whose payment never settled. Throws if the payment cleared, so you cannot strand a customer by accident. |
+| `req.hold.refund(reason)` | Money back on the rail and network it came in on. Returns a signed refund record. On a payment that has not settled it records a claim and never sends money on-chain. |
+| `req.hold.void(reason)` | Only for holds whose payment never settled. Throws if the payment cleared, so you cannot strand a customer by accident. On a route that settles after the handler, answer with a status >= 400 after voiding so nothing settles. |
 | `RefundLedger` | File-backed ledger (`data/holds.json`): `open`, `capture`, `refund`, `void`, `settle`, `list`, `sweepExpired`, `digest`. |
 | `createUsdcRefundExecutor` / `createSolanaUsdcRefundExecutor` / `createDualRailRefundExecutor` | On-chain refunds per rail, or routed by the rail the payment used. |
 | `executorFromEnv()` | Builds the right executor from env, or `undefined` (claim mode) when no refund key is set. |
 | `sign` / `verify` / `signed` | HMAC-SHA256 over canonical JSON, which is how records are made verifiable. |
-| `paymentReceipt(res)` | The settlement receipt (rail, network, tx hash or signature, payer) for the current request. |
+| `paymentReceipt(res)` | The payment for the current request (rail, CAIP-2 network, payer, amount; the tx hash or signature once settled, which is before the handler on `settleFirst` routes). |
 
 ### Hold lifecycle
 
@@ -99,16 +101,16 @@ app.post("/book", holds, async (req, res) => {
 
 ## Which network is live
 
-Every 402 advertises both rails and the client picks. The defaults in the code are not symmetric:
+Every 402 advertises both rails and the client picks. The server speaks x402 v2, so networks are CAIP-2 ids. Both rails default to testnets:
 
-| rail | default network | asset | facilitator | switch with |
+| rail | default network | mainnet (`NETWORK=base`) | asset | switch with |
 |---|---|---|---|---|
-| Solana | `solana` (**mainnet**; `solana-devnet` only when `SOLANA_NETWORK=devnet`) | USDC | `facilitator.payai.network` | `SOLANA_NETWORK`, `SOLANA_PAY_TO_ADDRESS` |
-| Base | `base-sepolia` (testnet; `base` when `NETWORK=base`) | USDC | `x402.org/facilitator` | `NETWORK`, `PAY_TO_ADDRESS` |
+| Base | Base Sepolia `eip155:84532` | Base `eip155:8453` | USDC | `NETWORK`, `PAY_TO_ADDRESS` |
+| Solana | Solana Devnet `solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1` | Solana `solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp` | USDC | `SOLANA_NETWORK` (unset: follows `NETWORK`), `SOLANA_PAY_TO_ADDRESS` |
 
-So with the shipped `.env.example`, a Solana payment to the demo is a real $0.01 of mainnet USDC sent to the Suite's public receive address (`WwwuGbqHrwF5RG89KhUbmRWEvjnRH9k5kVM5p7T3WwW`), and the Base rail uses test USDC to `0x40252CFDF8B20Ed757D61ff157719F33Ec332402`. Set `SOLANA_NETWORK=devnet` for a pure testnet run, and set both `*_PAY_TO_ADDRESS` variables to receive funds yourself. Note that the code treats x402.org's facilitator as base-sepolia only, so a Base mainnet setup needs `FACILITATOR_URL=https://facilitator.payai.network` (the tutorial's "Going to mainnet" section lists the full set).
+One facilitator settles both rails: `https://x402.org/facilitator` on testnets and `https://facilitator.payai.network` on mainnet, unless `FACILITATOR_URL` is set. At startup the server reads the facilitator's `/supported` list and leaves out any rail it cannot settle. Both pay-to addresses default to the Suite's public receive addresses (`0x40252CFDF8B20Ed757D61ff157719F33Ec332402`, `WwwuGbqHrwF5RG89KhUbmRWEvjnRH9k5kVM5p7T3WwW`); set both `*_PAY_TO_ADDRESS` variables to receive funds yourself.
 
-Refunds go back on the rail the payment arrived on (`hold.rail` records which one). On Solana the facilitator's `extra.feePayer` sponsors the network fee, so payers need only USDC, no SOL.
+Refunds go back on the rail and network the payment arrived on (`hold.rail` and `hold.network` record which); an on-chain executor never refunds a Base Sepolia payment on Base mainnet or the reverse. On Solana the facilitator's fee payer (`extra.feePayer`, read from its `/supported` list) covers the network fee, so payers need only USDC, no SOL.
 
 ## How the flow works
 
@@ -116,19 +118,19 @@ Refunds go back on the rail the payment arrived on (`hold.rail` records which on
   agent                      this service                    facilitator
     │  POST /demo/book            │                              │
     │ ───────────────────────────▶│                              │
-    │  402 { accepts: [base, solana] }                            │
+    │  402 + PAYMENT-REQUIRED { accepts: [base, solana] }      │
     │ ◀───────────────────────────│                              │
     │  sign chosen rail           │                              │
-    │  POST + X-PAYMENT           │                              │
+    │  POST + PAYMENT-SIGNATURE   │                              │
     │ ───────────────────────────▶│ verify ─────────────────────▶│
     │                             │ settle ─────────────────────▶│
     │                             │        hold opened           │
     │                             │        handler runs          │
-    │  200 + artifact + X-PAYMENT-RESPONSE                        │
+    │  200 + artifact + PAYMENT-RESPONSE                        │
     │ ◀───────────────────────────│                              │
 ```
 
-If the handler fails after settlement, the same 200 carries the signed refund record instead of the confirmation. The 402 body is `x402Version: 1`, scheme `exact`, `maxTimeoutSeconds: 60`.
+`POST /demo/book` settles before its handler runs (`settleFirst` in `src/server.ts`), because the handler may send a refund and the hold records the payment's transaction. If the booking fails after settlement, the same 200 carries the signed refund record instead of the confirmation. A failed settlement answers 402 and never reaches the handler. The 402 carries the x402 v2 `PaymentRequired` (`x402Version: 2`, scheme `exact`, `maxTimeoutSeconds: 60`) in the `PAYMENT-REQUIRED` header and the body; `PAYMENT-RESPONSE` is the facilitator's settlement receipt (`success`, `transaction`, `network`, `payer`).
 
 ## What is real and what is a demo
 
@@ -150,7 +152,7 @@ Set both to cover both rails. `SIGNING_SECRET` signs the records; without it a p
 An npm package (`x402-refund-hold`, version 0.1.0, Apache-2.0) with Express middleware that adds refundable holds on top of an x402 paywall. It records each paid request in a ledger, lets your handler capture or refund it, and signs the result.
 
 ### Why does an x402 API need refunds?
-The `exact` scheme settles USDC before your handler runs. If the handler then cannot deliver, the payer has paid for nothing. Returning an error leaves an agent with no proof and no money. This package returns a signed refund record in the 200 body instead.
+x402 v2 can settle after the handler: answer with a 4xx and the buyer is never charged, which is the paywall's default here. Some routes cannot wait: a booking or voucher must not go out before the money arrived, so they settle first (`settleFirst`). If such a handler then cannot deliver, the payer has paid for nothing, and an error leaves an agent with no proof and no money. This package returns a signed refund record in the 200 body instead.
 
 ### Does it actually send the money back?
 Only if you configure a refund key. With no key, a refund is a signed claim in the ledger that you settle yourself. With `REFUND_PRIVATE_KEY` (Base) or `SOLANA_REFUND_SECRET_KEY` (Solana) it sends USDC to the payer on the rail they used. If the on-chain transfer throws, the signed claim still stands and is returned to the customer.
@@ -162,7 +164,7 @@ Only if you configure a refund key. With no key, a refund is a signed claim in t
 When a `captured` hold passes its `refundableUntil` (24h by default) without `ledger.settle(id)`. The sweep runs in your process every 60s by default, so it needs a running server, and the ledger must persist (`data/holds.json`, put it on a volume).
 
 ### Which chains and wallets does it support?
-USDC on Base (Base Sepolia by default) through the x402.org facilitator, and USDC on Solana (mainnet by default) through the PayAI facilitator. Wallets and clients that speak x402 `exact` work, for example `x402-fetch`.
+USDC on Base and USDC on Solana, both on testnets by default (Base Sepolia, Solana Devnet) through the x402.org facilitator; `NETWORK=base` moves both to mainnet through the PayAI facilitator. Wallets and clients that speak x402 v2 `exact` work, for example `@x402/fetch` with `@x402/evm` or `@x402/svm`.
 
 ### How does a customer verify a record?
 Every record carries an HMAC-SHA256 signature over canonical JSON. `POST /verify` with `{ payload, signature }` on the demo server returns `{ valid }`. HMAC means the verifier must hold the same `SIGNING_SECRET`, so this proves the merchant issued it, not a public-key signature anyone can check offline.

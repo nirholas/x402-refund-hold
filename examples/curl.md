@@ -13,59 +13,58 @@ curl -i -s -X POST localhost:4031/demo/book \
 ```http
 HTTP/1.1 402 Payment Required
 Content-Type: application/json; charset=utf-8
-Access-Control-Expose-Headers: x-payment-response
+Access-Control-Expose-Headers: PAYMENT-REQUIRED, PAYMENT-RESPONSE
+PAYMENT-REQUIRED: eyJ4NDAyVmVyc2lvbiI6Miwi…
 ```
+
+The `PAYMENT-REQUIRED` header is the base64 of the same object the body carries:
 
 ```jsonc
 {
-  "x402Version": 1,
-  "error": "X-PAYMENT header is required",
+  "x402Version": 2,
+  "error": "PAYMENT-SIGNATURE header is required",
+  "resource": {
+    "url": "http://localhost:4031/demo/book",
+    "description": "x402-refund-hold: POST /demo/book",
+    "mimeType": "application/json",
+    "serviceName": "x402-refund-hold"
+  },
   "accepts": [
     {
       "scheme": "exact",
-      "network": "base-sepolia",
-      "maxAmountRequired": "10000",
-      "resource": "http://localhost:4031/demo/book",
-      "description": "x402-refund-hold: POST /demo/book",
-      "mimeType": "application/json",
+      "network": "eip155:84532",
+      "amount": "10000",
+      "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
       "payTo": "0x40252CFDF8B20Ed757D61ff157719F33Ec332402",
       "maxTimeoutSeconds": 60,
-      "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
       "extra": { "name": "USDC", "version": "2" }
     },
     {
       "scheme": "exact",
-      "network": "solana",
-      "maxAmountRequired": "10000",
-      "resource": "http://localhost:4031/demo/book",
-      "description": "x402-refund-hold: POST /demo/book",
-      "mimeType": "application/json",
+      "network": "solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1",
+      "amount": "10000",
+      "asset": "4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU",
       "payTo": "WwwuGbqHrwF5RG89KhUbmRWEvjnRH9k5kVM5p7T3WwW",
       "maxTimeoutSeconds": 60,
-      "asset": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
-      "extra": {
-        "name": "USD Coin",
-        "decimals": 6,
-        "feePayer": "2wKupLR9q6wXYppw8Gr2NvWxKBUqm4PPJKkQfoxHDBg4",
-        "amount": "10000"
-      }
+      "extra": { "feePayer": "<the facilitator's fee payer>" }
     }
-  ]
+  ],
+  "extensions": { "bazaar": { "info": { "input": { … }, "output": { … } }, "schema": { … } } }
 }
 ```
 
-Two `accepts` entries — Base and Solana — for the same $0.01. `maxAmountRequired` is USDC atomic units (6 decimals). Pick one.
+Two `accepts` entries — Base and Solana — for the same $0.01. Networks are CAIP-2 ids: `eip155:84532` is Base Sepolia and `solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1` is Solana Devnet (the defaults; with `NETWORK=base` they are `eip155:8453` and `solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp`). `amount` is USDC atomic units (6 decimals). Pick one.
 
 Just the rails:
 
 ```bash
 curl -s -X POST localhost:4031/demo/book -H 'content-type: application/json' -d '{}' \
-  | jq -r '.accepts[] | "\(.network)\t$\(.maxAmountRequired|tonumber/1000000)\t\(.payTo)"'
+  | jq -r '.accepts[] | "\(.network)\t$\(.amount|tonumber/1000000)\t\(.payTo)"'
 ```
 
 ## 2. Build the payment
 
-Signing an EIP-3009 authorization or an SPL transfer by hand with curl is not practical — that part needs a wallet. Use `npm run client` (see [`agent-client.ts`](./agent-client.ts)), or any x402 client, to produce the header. The result is one base64 blob:
+Signing an EIP-3009 authorization or an SPL transfer by hand with curl is not practical — that part needs a wallet. Use `npm run client` (see [`agent-client.ts`](./agent-client.ts)), or any x402 v2 client, to produce the header. The result is one base64 blob:
 
 ```bash
 X_PAYMENT=$(node -e '…your client prints the header…')
@@ -75,9 +74,9 @@ Decoded, the EVM payload looks like this:
 
 ```jsonc
 {
-  "x402Version": 1,
-  "scheme": "exact",
-  "network": "base-sepolia",
+  "x402Version": 2,
+  "resource": { "url": "http://localhost:4031/demo/book", … },
+  "accepted": { "scheme": "exact", "network": "eip155:84532", "amount": "10000", … },
   "payload": {
     "signature": "0x…",
     "authorization": {
@@ -93,14 +92,14 @@ Decoded, the EVM payload looks like this:
 ```bash
 curl -i -s -X POST localhost:4031/demo/book \
   -H 'content-type: application/json' \
-  -H "X-PAYMENT: $X_PAYMENT" \
+  -H "PAYMENT-SIGNATURE: $X_PAYMENT" \
   -d '{"name":"Agent Guest","partySize":2}'
 ```
 
 ```http
 HTTP/1.1 200 OK
 X-Hold-Id: hold_9f0c2c0e-1f2a-4c1e-9c0e-1f2a4c1e9c0e
-X-PAYMENT-RESPONSE: eyJzdWNjZXNzIjp0cnVlLCJyYWlsIjoiZXZtIiwi…
+PAYMENT-RESPONSE: eyJzdWNjZXNzIjp0cnVlLCJ0cmFuc2FjdGlvbiI6…
 ```
 
 ```jsonc
@@ -116,9 +115,8 @@ X-PAYMENT-RESPONSE: eyJzdWNjZXNzIjp0cnVlLCJyYWlsIjoiZXZtIiwi…
 Decode the receipt:
 
 ```bash
-echo 'eyJzdWNjZXNzIjp0cnVlLCJyYWlsIjoiZXZtIiwi…' | base64 -d | jq
-# { "success": true, "rail": "evm", "network": "base-sepolia",
-#   "transaction": "0x…", "payer": "0x9a…", "amount": "10000", "asset": "0x036C…" }
+echo '<PAYMENT-RESPONSE value>' | base64 -d | jq
+# { "success": true, "transaction": "0x…", "network": "eip155:84532", "payer": "0x9a…" }
 ```
 
 ## 4. The refund path
@@ -127,7 +125,7 @@ Same call, `simulate: "failure"`:
 
 ```bash
 curl -s -X POST localhost:4031/demo/book \
-  -H 'content-type: application/json' -H "X-PAYMENT: $X_PAYMENT" \
+  -H 'content-type: application/json' -H "PAYMENT-SIGNATURE: $X_PAYMENT" \
   -d '{"simulate":"failure"}' | jq
 ```
 
@@ -146,7 +144,7 @@ Still `200`. Verify the merchant really signed it:
 ```bash
 curl -s -X POST localhost:4031/verify -H 'content-type: application/json' \
   -d "$(curl -s -X POST localhost:4031/demo/book -H 'content-type: application/json' \
-        -H "X-PAYMENT: $X_PAYMENT" -d '{"simulate":"failure"}' | jq -c .refund)" | jq
+        -H "PAYMENT-SIGNATURE: $X_PAYMENT" -d '{"simulate":"failure"}' | jq -c .refund)" | jq
 # { "valid": true }
 ```
 
@@ -162,9 +160,9 @@ curl -s localhost:4031/.well-known/x402 | jq '.resources[].price'
 
 ```bash
 # Garbage payment header
-curl -s -X POST localhost:4031/demo/book -H 'X-PAYMENT: not-base64' \
+curl -s -X POST localhost:4031/demo/book -H 'PAYMENT-SIGNATURE: not-base64' \
   -H 'content-type: application/json' -d '{}' | jq -r .error
-# → invalid X-PAYMENT header: …
+# → invalid PAYMENT-SIGNATURE header: …
 
 # Paid on a network this endpoint doesn't accept
 # → unsupported rail: this endpoint does not accept exact on <network>

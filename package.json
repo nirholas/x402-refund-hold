@@ -1,6 +1,6 @@
 {
   "name": "x402-refund-hold",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Express middleware for x402 merchants: charge a refundable USDC hold on Base or Solana, auto-refund when the paid call fails, and return an HMAC-signed record. Ledger and on-chain refund executors included.",
   "type": "module",
   "license": "Apache-2.0",
@@ -47,19 +47,22 @@
   },
   "dependencies": {
     "@solana/spl-token": "^0.4.15",
-    "@solana/web3.js": "^3.2.1",
+    "@solana/web3.js": "^1.99.0",
     "@three-ws/x402-payment-modal": "^1.2.1",
+    "@x402/core": "^2.34.0",
+    "@x402/evm": "^2.34.0",
+    "@x402/extensions": "^2.34.0",
+    "@x402/svm": "^2.34.0",
     "dotenv": "^18.0.10",
     "express": "^5.3.0",
-    "viem": "^2.58.10",
-    "x402": "^1.2.0"
+    "viem": "^2.58.10"
   },
   "devDependencies": {
     "@types/express": "^5.0.6",
     "@types/node": "^26.6.12",
+    "@x402/fetch": "^2.34.0",
     "tsx": "^4.23.15",
     "typescript": "^7.0.2",
-    "x402-fetch": "^1.2.0",
     "bigint-buffer": "file:vendor/bigint-buffer"
   },
   "engines": {

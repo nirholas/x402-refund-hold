@@ -40,7 +40,7 @@ Books a demo reservation behind a refundable hold.
   "hold": {
     "payload": {
       "id": "hold_9f0c…", "resource": "POST /demo/book", "status": "captured",
-      "payer": "0x9a…", "amountUsd": 0.01, "rail": "evm", "network": "base-sepolia",
+      "payer": "0x9a…", "amountUsd": 0.01, "rail": "evm", "network": "eip155:84532",
       "settled": true, "paymentTx": "0xabc…",
       "createdAt": "…", "updatedAt": "…", "refundableUntil": "2026-08-08T16:00:00.000Z",
       "artifact": { "reservationId": "resv_7f1c…" }
@@ -60,7 +60,7 @@ Books a demo reservation behind a refundable hold.
   "refund": {
     "payload": {
       "type": "refund", "holdId": "hold_9f0c…", "payer": "0x9a…", "amountUsd": 0.01,
-      "rail": "evm", "network": "base-sepolia",
+      "rail": "evm", "network": "eip155:84532",
       "reason": "table was taken between quote and booking",
       "mode": "claim",                          // "onchain" when a refund wallet is configured
       "txHash": undefined,                      // present when mode === "onchain"
@@ -75,14 +75,14 @@ Books a demo reservation behind a refundable hold.
 
 | header | meaning |
 |---|---|
-| `X-PAYMENT-RESPONSE` | base64 JSON `{ success, rail, network, transaction, payer, amount, asset, resource }` |
+| `PAYMENT-RESPONSE` | base64 JSON x402 v2 `SettleResponse`: `{ success, transaction, network, payer }` |
 | `X-Hold-Id` | Ledger id of the hold opened for this request |
 
 ### `GET /holds/:id` — free
 
 ```jsonc
 { "hold": { "id": "hold_9f0c…", "status": "captured", "payer": "0x9a…",
-            "amountUsd": 0.01, "rail": "evm", "network": "base-sepolia",
+            "amountUsd": 0.01, "rail": "evm", "network": "eip155:84532",
             "settled": true, "refundableUntil": "…", "artifact": { … } } }
 ```
 
@@ -103,8 +103,8 @@ Constant-time HMAC check over the canonical JSON form of `payload`. **400** `{ "
 
 ```jsonc
 { "ok": true, "service": "x402-refund-hold",
-  "rails": [ { "rail": "evm", "network": "base-sepolia", "payTo": "0x40…", "facilitator": "https://x402.org/facilitator" },
-             { "rail": "solana", "network": "solana", "payTo": "Wwwu…", "facilitator": "https://facilitator.payai.network" } ] }
+  "rails": [ { "rail": "evm", "network": "eip155:84532", "payTo": "0x40…", "facilitator": "https://x402.org/facilitator" },
+             { "rail": "solana", "network": "solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1", "payTo": "Wwwu…", "facilitator": "https://x402.org/facilitator" } ] }
 ```
 
 ### `GET /.well-known/x402` — free
@@ -145,11 +145,11 @@ app.use(paywall(
 ));
 ```
 
-- **`routePrices`** — `Record<"<METHOD> <path>", "$price">`. Paths support `:param` and `*` (one segment) and `**` (the rest). Routes absent from the map are free.
+- **`routePrices`** — `Record<"<METHOD> <path>", "$price" | { price: "$price", settleFirst?: boolean }>`. Paths support `:param` and `*` (one segment) and `**` (the rest). Routes absent from the map are free.
 - **`options.service`** — name used in the 402 `description`.
 - **`options.baseUrl`** — origin for the `resource` field when behind a proxy. Falls back to `PUBLIC_BASE_URL`, then the request's own host.
 
-Emits a 402 with one `accepts` entry per configured rail, verifies and settles through that rail's facilitator, sets `X-PAYMENT-RESPONSE`, then calls `next()`.
+Emits an x402 v2 402 (`PAYMENT-REQUIRED` header plus the same JSON body) with one `accepts` entry per rail the facilitator settles, and verifies the `PAYMENT-SIGNATURE` payment with the facilitator. By default it then calls `next()` and settles only if the handler answered below 400, adding `PAYMENT-RESPONSE`; a 4xx/5xx is not charged, and a failed settlement replaces the answer with a 402. With `settleFirst: true` it settles first, sets `PAYMENT-RESPONSE`, then calls `next()` — use that on routes that may refund.
 
 ### `refundHold(options)`
 
@@ -170,15 +170,15 @@ Returns the middleware, plus `.ledger` (the live ledger) and `.stop()` (clears t
 | `id` | `string` | Also sent as `X-Hold-Id` |
 | `payer` | `string` | EVM address or Solana pubkey |
 | `amountUsd` | `number` | From the settlement receipt |
-| `network` / `rail` | `string` / `"evm" \| "solana" \| "none"` | Which rail paid |
+| `network` / `rail` | `string` (CAIP-2) / `"evm" \| "solana" \| "none"` | Which rail paid |
 | `transaction` | `string \| null` | Base tx hash or Solana signature |
-| `settled` | `boolean` | Whether payment actually cleared |
+| `settled` | `boolean` | Whether payment cleared before the handler (`settleFirst` routes) |
 | `capture(opts?)` | `SignedRecord<Hold>` | `{ artifact?, refundableForMs? }` |
-| `refund(reason)` | `Promise<SignedRecord<RefundRecord>>` | Runs the executor if configured |
+| `refund(reason)` | `Promise<SignedRecord<RefundRecord>>` | Runs the executor if configured and the payment settled; otherwise a signed claim |
 | `void(reason)` | `SignedRecord<Hold>` | **Throws if `settled`** — use `refund` there |
 | `snapshot()` | `Hold \| undefined` | Current ledger state |
 
-If the handler resolves none of these, the middleware auto-resolves on response finish: `captured` when the payment settled, `voided` when it didn't.
+If the handler resolves none of these, the middleware auto-resolves on response finish: `captured` when the payment settled (before the handler, or after it on the default flow), `voided` when it didn't.
 
 ### `RefundLedger`
 
@@ -228,7 +228,7 @@ Secret comes from `SIGNING_SECRET`, with a public dev default. Set it in product
 { success: true, rail: "evm" | "solana", network, transaction, payer, amount, asset, resource }
 ```
 
-The settlement receipt for the current request — the same object encoded into `X-PAYMENT-RESPONSE`. `null` on free routes.
+The payment for the current request: `network` is CAIP-2, `amount` is USDC atomic units, `asset` the USDC contract or mint. `transaction` is set before the handler on `settleFirst` routes and `null` inside the handler on default routes (they settle after it answers below 400). `null` on free routes. The `PAYMENT-RESPONSE` header carries the facilitator's `SettleResponse` (`success`, `transaction`, `network`, `payer`), not this object.
 
 ---
 

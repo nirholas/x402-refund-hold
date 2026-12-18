@@ -39,14 +39,15 @@ npm run dev
 x402-refund-hold demo server on http://localhost:4031
 
 Payment rails (client picks one):
-  evm     base-sepolia   USDC → 0x40252CFDF8B20Ed757D61ff157719F33Ec332402
-  solana  solana         USDC → WwwuGbqHrwF5RG89KhUbmRWEvjnRH9k5kVM5p7T3WwW
+  evm     eip155:84532                             USDC → 0x40252CFDF8B20Ed757D61ff157719F33Ec332402
+  solana  solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1  USDC → WwwuGbqHrwF5RG89KhUbmRWEvjnRH9k5kVM5p7T3WwW
+  facilitator: https://x402.org/facilitator
   note: using suite default payTo — set PAY_TO_ADDRESS / SOLANA_PAY_TO_ADDRESS to receive funds yourself
 
 Refund mode: signed refund claims (set REFUND_PRIVATE_KEY for on-chain)
 
 Paid routes:
-  POST /demo/book  $0.01 (refundable hold)
+  POST /demo/book  $0.01 (refundable hold, settles before the handler)
 ```
 
 ## 4. Your first 402
@@ -58,22 +59,25 @@ curl -s -X POST localhost:4031/demo/book \
 
 ```jsonc
 {
-  "x402Version": 1,
-  "error": "X-PAYMENT header is required",
+  "x402Version": 2,
+  "error": "PAYMENT-SIGNATURE header is required",
+  "resource": { "url": "http://localhost:4031/demo/book", "description": "x402-refund-hold: …",
+                "mimeType": "application/json", "serviceName": "x402-refund-hold" },
   "accepts": [
-    { "scheme": "exact", "network": "base-sepolia", "maxAmountRequired": "10000",
-      "payTo": "0x40252CFDF8B20Ed757D61ff157719F33Ec332402",
+    { "scheme": "exact", "network": "eip155:84532", "amount": "10000",
       "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
-      "extra": { "name": "USDC", "version": "2" }, "…": "…" },
-    { "scheme": "exact", "network": "solana", "maxAmountRequired": "10000",
-      "payTo": "WwwuGbqHrwF5RG89KhUbmRWEvjnRH9k5kVM5p7T3WwW",
-      "asset": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
-      "extra": { "name": "USD Coin", "decimals": 6, "feePayer": "2wKup…" }, "…": "…" }
-  ]
+      "payTo": "0x40252CFDF8B20Ed757D61ff157719F33Ec332402", "maxTimeoutSeconds": 60,
+      "extra": { "name": "USDC", "version": "2" } },
+    { "scheme": "exact", "network": "solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1", "amount": "10000",
+      "asset": "4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU",
+      "payTo": "WwwuGbqHrwF5RG89KhUbmRWEvjnRH9k5kVM5p7T3WwW", "maxTimeoutSeconds": 60,
+      "extra": { "feePayer": "<the facilitator's fee payer>" } }
+  ],
+  "extensions": { "bazaar": { … } }
 }
 ```
 
-Two entries, one per rail. `maxAmountRequired` is in USDC atomic units — `10000` = $0.01. A client reads this array, picks whichever network its wallet lives on, and signs.
+The same object also arrives base64-encoded in the `PAYMENT-REQUIRED` header. Two entries, one per rail, with CAIP-2 networks: Base Sepolia and Solana Devnet by default. `amount` is in USDC atomic units — `10000` = $0.01. A client reads this array, picks whichever network its wallet lives on, and signs.
 
 ## 5. Pay it
 
@@ -85,15 +89,15 @@ PRIVATE_KEY=0xyourTestKey npm run client
 
 ```
 402 Payment Required — this service accepts:
-  base-sepolia   $0.010 USDC → 0x40252CFDF8B20Ed757D61ff157719F33Ec332402
-  solana         $0.010 USDC → WwwuGbqHrwF5RG89KhUbmRWEvjnRH9k5kVM5p7T3WwW
+  eip155:84532                               $0.010 USDC → 0x40252CFDF8B20Ed757D61ff157719F33Ec332402
+  solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1    $0.010 USDC → WwwuGbqHrwF5RG89KhUbmRWEvjnRH9k5kVM5p7T3WwW
 
 200 OK
 X-Hold-Id: hold_9f0c2c0e-…
-X-PAYMENT-RESPONSE: { success: true, rail: 'evm', network: 'base-sepolia', transaction: '0x…', payer: '0x…' }
+PAYMENT-RESPONSE: { success: true, payer: '0x…', transaction: '0x…', network: 'eip155:84532' }
 ```
 
-`x402-fetch` did the whole dance: read `accepts`, sign an EIP-3009 authorization, retry with the `X-PAYMENT` header.
+`@x402/fetch` did the whole dance: read `PAYMENT-REQUIRED`, sign an EIP-3009 authorization, retry with the `PAYMENT-SIGNATURE` header. The route settled the payment before the booking ran.
 
 ## 6. Read the artifact
 
@@ -183,16 +187,14 @@ app.post("/book", holds, async (req, res) => {
 
 Two rules keep you honest:
 
-1. **Never return a bare 4xx/5xx from a paid route.** The money already moved; the caller must get a refund record.
+1. **Settle refundable routes first, and never return a bare 4xx/5xx from them.** Price them `{ price, settleFirst: true }` so the money moved before the handler decides; then a failure must be a refund record. (On the paywall's default flow a 4xx is simply not charged.)
 2. **Never call `void()` on a settled hold.** It throws on purpose — `void` is only for payments that never cleared.
 
 ## 10. Going to mainnet
 
 ```bash
-NETWORK=base
-SOLANA_NETWORK=mainnet-beta
-FACILITATOR_URL=https://facilitator.payai.network       # settles Base mainnet
-SOLANA_FACILITATOR_URL=https://facilitator.payai.network
+NETWORK=base                                            # Solana follows: mainnet
+# FACILITATOR_URL defaults to https://facilitator.payai.network on mainnet (both rails)
 PAY_TO_ADDRESS=0xYourRealWallet
 SOLANA_PAY_TO_ADDRESS=YourRealSolanaWallet
 SIGNING_SECRET=$(openssl rand -hex 32)
